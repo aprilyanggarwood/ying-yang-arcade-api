@@ -12,7 +12,10 @@ import { createSession, findSession, deleteSession } from './models/sessions.js'
 import { createGame, listGames, findGame, joinGame, applyShot, gameForViewer } from './models/games.js';
 import { sign } from 'hono/jwt';
 import { socketEvents } from './socket/events.js';
-
+import {
+  createLiarsDiceGame, findLiarsDiceGame, joinLiarsDiceGame,
+  listLiarsDiceGames, liarsDiceForViewer, MAX_PLAYERS,
+} from './models/liarsDice.js';
 
 const app = new Hono();
 const COOKIE = 'sessionId';
@@ -209,6 +212,62 @@ app.get('/api/games/:id', async (c) => {
 
   return c.json(gameForViewer(game, user._id));
 });
+
+
+// CREATE a Liar's Dice game; the creator takes the first seat
+app.post('/api/liars-dice', async (c) => {
+  const user = await getCurrentUser(c);
+  if (!user) throw new HTTPException(401, { message: 'not logged in' });
+  const game = await createLiarsDiceGame(user);
+  return c.json(liarsDiceForViewer(game, user._id), 201);
+});
+
+// LIST open Liar's Dice games plus games you're in
+app.get('/api/liars-dice', async (c) => {
+  const user = await getCurrentUser(c);
+  if (!user) throw new HTTPException(401, { message: 'not logged in' });
+  return c.json(await listLiarsDiceGames(user._id));
+});
+
+// JOIN a Liar's Dice game
+app.post('/api/liars-dice/:id/join', async (c) => {
+  const user = await getCurrentUser(c);
+  if (!user) throw new HTTPException(401, { message: 'not logged in' });
+
+  const game = await findLiarsDiceGame(c.req.param('id'));
+  if (!game) throw new HTTPException(404, { message: 'game not found' });
+
+  // already seated: nothing to do, just show the game
+  const seated = game.players.some((p) => String(p.userId) === String(user._id));
+  if (seated) return c.json(liarsDiceForViewer(game, user._id));
+
+  if (game.status !== 'waiting') {
+    throw new HTTPException(409, { message: 'game already started' });
+  }
+  if (game.players.length >= MAX_PLAYERS) {
+    throw new HTTPException(409, { message: 'game is full' });
+  }
+
+  // the atomic update is the final check, in case someone else just took the last seat
+  const updated = await joinLiarsDiceGame(game._id, user);
+  if (!updated) throw new HTTPException(409, { message: 'could not join' });
+  return c.json(liarsDiceForViewer(updated, user._id));
+});
+
+// GET one Liar's Dice game, as this viewer may see it
+app.get('/api/liars-dice/:id', async (c) => {
+  const user = await getCurrentUser(c);
+  if (!user) throw new HTTPException(401, { message: 'not logged in' });
+
+  const game = await findLiarsDiceGame(c.req.param('id'));
+  if (!game) throw new HTTPException(404, { message: 'game not found' });
+
+  const seated = game.players.some((p) => String(p.userId) === String(user._id));
+  if (!seated) throw new HTTPException(403, { message: 'you are not in this game' });
+
+  return c.json(liarsDiceForViewer(game, user._id));
+});
+
 
 
 // GET /api/ticket: trades a logged-in session for a 30-second socket ticket
