@@ -1,7 +1,8 @@
-// cs5610_project3_ying-yang-arcade-api — Battleship backend
+// cs5610_project3_ying-yang-arcade-api — backend for Battleship and Liar's Dice
 // Author: April Yang
 import { Hono } from 'hono';
-import { serve } from '@hono/node-server';
+import { serve, upgradeWebSocket } from '@hono/node-server';
+import { WebSocketServer } from 'ws';
 import { HTTPException } from 'hono/http-exception';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
 import { db } from './db.js';
@@ -9,7 +10,8 @@ import { createUser, findUserByUsername, findUserById } from './models/users.js'
 import { verifyPassword } from './auth.js';
 import { createSession, findSession, deleteSession } from './models/sessions.js';
 import { createGame, listGames, findGame, joinGame, applyShot, gameForViewer } from './models/games.js';
-
+import { sign } from 'hono/jwt';
+import { socketEvents } from './socket/events.js';
 
 
 const app = new Hono();
@@ -85,13 +87,6 @@ app.get('/api/auth/me', async (c) => {
     throw new HTTPException(401, { message: 'not logged in' });
   }
   return c.json(user);
-});
-
-// central error handler (keep this near the bottom)
-app.onError((err, c) => {
-  if (err instanceof HTTPException) return err.getResponse();
-  console.error(err);
-  return c.json({ error: 'Internal error' }, 500);
 });
 
 
@@ -215,7 +210,29 @@ app.get('/api/games/:id', async (c) => {
   return c.json(gameForViewer(game, user._id));
 });
 
-// in ying-yang-arcade-api/server.js
+
+// GET /api/ticket: trades a logged-in session for a 30-second socket ticket
+app.get('/api/ticket', async (c) => {
+  const user = await getCurrentUser(c);
+  if (!user) {
+    throw new HTTPException(401, { message: 'not logged in' });
+  }
+
+  const secret = process.env.TICKET_SECRET;
+  if (!secret) throw new Error('TICKET_SECRET is missing');
+
+  // JWT times are in seconds, not milliseconds
+  const exp = Math.floor(Date.now() / 1000) + 30;
+  const payload = { userId: String(user._id), username: user.username, exp };
+
+  const ticket = await sign(payload, secret, 'HS256');
+  return c.json({ ticket }, 200);
+});
+
+
+app.get('/ws', upgradeWebSocket(socketEvents));
+
+
 app.onError((err, c) => {
   if (err instanceof HTTPException) {
     return c.json({ message: err.message }, err.status);
@@ -227,5 +244,12 @@ app.onError((err, c) => {
 
 app.get('/', (c) => c.text('Arcade API is running'));
 
-serve({ fetch: app.fetch, port: Number(process.env.PORT) || 3000 });
+const wss = new WebSocketServer({ noServer: true });
+serve({
+  fetch: app.fetch,
+  port: Number(process.env.PORT) || 3000,
+  websocket: { server: wss }
+  
+});
+
 console.log('http://localhost:3000');
