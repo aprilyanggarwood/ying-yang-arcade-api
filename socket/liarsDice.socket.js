@@ -1,4 +1,5 @@
 import { verify } from 'hono/jwt';
+import { findLiarsDiceGame, saveLiarsDiceGame, liarsDiceForViewer } from '../models/liarsDice.js';
 
 // send one message to one socket, if it's still open
 function send(conn, msg) {
@@ -38,11 +39,74 @@ async function authenticate(conn, msg) {
   }
   conn.gameId = String(msg.gameId);
 
-  // temporary: replaced by join() in the next step
-  send(conn, { type: 'welcome', username: conn.username, gameId: conn.gameId });
+  // join the game, or close the socket if not allowed
+  await join(conn, String(msg.gameId));
+
 }
 
-// temporary: replaced when we build rooms
-export function leave(conn) {
-  console.log('socket closed:', conn.username ?? '(never logged in)');
+// a socket closed: drop it from its room, and save the game if the room is now empty
+export async function leave(conn) {
+  const room = rooms[conn.gameId];
+  if (!room) return;            // never joined a room
+  room.conns.delete(conn);
+
+  if (room.conns.size > 0) return broadcast(room);   // others see who left
+
+  await saveLiarsDiceGame(room.game);
+  if (room.conns.size === 0) delete rooms[conn.gameId];
+}
+
+
+const rooms = {};     // gameId -> { game, conns: Set of conn }
+const loading = {};   // gameId -> Promise of a room, while it's being loaded
+
+// usernames with at least one open socket in this room (two tabs count once)
+function onlineUsernames(room) {
+  return [...new Set([...room.conns].map((c) => c.username))];
+}
+
+// send every socket in the room its own view of the game
+function broadcast(room) {
+  const online = onlineUsernames(room);
+  for (const conn of room.conns) {
+    const game = liarsDiceForViewer(room.game, conn.userId);
+    send(conn, { type: 'game', game, online });
+  }
+}
+
+// the room for a game, loading it from MongoDB once if needed (null if no such game)
+async function getRoom(gameId) {
+  if (rooms[gameId]) return rooms[gameId];
+  if (!loading[gameId]) {
+    loading[gameId] = (async () => {
+      try {
+        const game = await findLiarsDiceGame(gameId);
+        if (!game) return null;
+        rooms[gameId] = { game, conns: new Set() };
+        return rooms[gameId];
+      } finally {
+        delete loading[gameId];
+      }
+    })();
+  }
+  return await loading[gameId];
+}
+
+// put an authenticated socket into its game's room
+async function join(conn, gameId) {
+  const room = await getRoom(gameId);
+  if (!room) return conn.ws.close(4004, 'Game not found');
+
+  // while waiting, seats can change through REST joins, so refresh them
+  if (room.game.status === 'waiting') {
+    const fresh = await findLiarsDiceGame(gameId);
+    if (fresh && room.game.status === 'waiting') room.game = fresh;
+  }
+
+  const seated = room.game.players.some((p) => String(p.userId) === conn.userId);
+  if (!seated) return conn.ws.close(4003, 'Not in this game');
+
+  conn.gameId = gameId;
+  room.conns.add(conn);
+  broadcast(room);
 }
