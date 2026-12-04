@@ -1,11 +1,8 @@
 import { db } from '../db.js';
 import { ObjectId } from 'mongodb';
+import { MAX_PLAYERS } from '../rules/liarsDice.js';
 
 const games = db.collection('liarsDice');
-
-export const MIN_PLAYERS = 3;
-export const MAX_PLAYERS = 6;
-export const STARTING_DICE = 5;
 
 // a new seat for a user; dice are rolled when the game starts
 function seatFor(user) {

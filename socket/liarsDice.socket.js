@@ -1,5 +1,6 @@
 import { verify } from 'hono/jwt';
 import { findLiarsDiceGame, saveLiarsDiceGame, liarsDiceForViewer } from '../models/liarsDice.js';
+import { startGame, MIN_PLAYERS } from '../rules/liarsDice.js';
 
 // send one message to one socket, if it's still open
 function send(conn, msg) {
@@ -20,6 +21,11 @@ export function handleMessage(conn, raw) {
   const type = msg && msg.type;
   if (type === 'auth') return authenticate(conn, msg);
   if (!conn.username) return conn.ws.close(4001, 'Log in first');
+
+  const room = rooms[conn.gameId];
+  if (!room) return send(conn, { type: 'error', code: 'NOT_IN_ROOM' });
+
+  if (type === 'start') return onStart(conn, room);
 
   send(conn, { type: 'error', code: 'UNKNOWN_TYPE' });
 }
@@ -108,5 +114,28 @@ async function join(conn, gameId) {
 
   conn.gameId = gameId;
   room.conns.add(conn);
+  broadcast(room);
+}
+
+
+// the creator starts the game once everyone seated is online
+async function onStart(conn, room) {
+  const game = room.game;
+  if (String(game.creator) !== conn.userId) {
+    return send(conn, { type: 'error', code: 'NOT_CREATOR' });
+  }
+  if (game.status !== 'waiting') {
+    return send(conn, { type: 'error', code: 'ALREADY_STARTED' });
+  }
+  if (game.players.length < MIN_PLAYERS) {
+    return send(conn, { type: 'error', code: 'NOT_ENOUGH_PLAYERS' });
+  }
+  const online = onlineUsernames(room);
+  if (!game.players.every((p) => online.includes(p.username))) {
+    return send(conn, { type: 'error', code: 'PLAYERS_OFFLINE' });
+  }
+
+  room.game = startGame(game);
+  await saveLiarsDiceGame(room.game);   // so REST joins now get 409
   broadcast(room);
 }

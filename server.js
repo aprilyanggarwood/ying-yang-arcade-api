@@ -14,8 +14,9 @@ import { sign } from 'hono/jwt';
 import { socketEvents } from './socket/events.js';
 import {
   createLiarsDiceGame, findLiarsDiceGame, joinLiarsDiceGame,
-  listLiarsDiceGames, liarsDiceForViewer, MAX_PLAYERS,
+  listLiarsDiceGames, liarsDiceForViewer
 } from './models/liarsDice.js';
+import { MAX_PLAYERS } from './rules/liarsDice.js';
 
 const app = new Hono();
 const COOKIE = 'sessionId';
