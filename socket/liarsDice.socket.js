@@ -1,6 +1,6 @@
 import { verify } from 'hono/jwt';
 import { findLiarsDiceGame, saveLiarsDiceGame, liarsDiceForViewer } from '../models/liarsDice.js';
-import { startGame, MIN_PLAYERS } from '../rules/liarsDice.js';
+import { startGame, applyBid, MIN_PLAYERS } from '../rules/liarsDice.js';
 
 // send one message to one socket, if it's still open
 function send(conn, msg) {
@@ -26,6 +26,7 @@ export function handleMessage(conn, raw) {
   if (!room) return send(conn, { type: 'error', code: 'NOT_IN_ROOM' });
 
   if (type === 'start') return onStart(conn, room);
+    if (type === 'bid') return onBid(conn, room, msg);
 
   send(conn, { type: 'error', code: 'UNKNOWN_TYPE' });
 }
@@ -137,5 +138,15 @@ async function onStart(conn, room) {
 
   room.game = startGame(game);
   await saveLiarsDiceGame(room.game);   // so REST joins now get 409
+  broadcast(room);
+}
+
+
+// a player raises the bid
+function onBid(conn, room, msg) {
+  const bid = { quantity: msg.quantity, face: msg.face };   // only these two fields
+  const result = applyBid(room.game, conn.username, bid);
+  if (result.error) return send(conn, { type: 'error', code: result.error });
+  room.game = result.game;
   broadcast(room);
 }
