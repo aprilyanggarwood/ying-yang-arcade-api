@@ -1,6 +1,6 @@
 import { verify } from 'hono/jwt';
 import { findLiarsDiceGame, saveLiarsDiceGame, liarsDiceForViewer } from '../models/liarsDice.js';
-import { startGame, applyBid, MIN_PLAYERS, applyChallenge } from '../rules/liarsDice.js';
+import { startGame, applyBid, MIN_PLAYERS, applyChallenge, skipTurn } from '../rules/liarsDice.js';
 
 // send one message to one socket, if it's still open
 function send(conn, msg) {
@@ -60,6 +60,11 @@ export async function leave(conn) {
 
   if (room.conns.size > 0) return broadcast(room);   // others see who left
 
+  // nobody is left: stop the countdown, then save and remove the room
+  clearTimeout(room.timer);
+  room.timer = null;
+  room.turnDeadline = null;
+
   await saveLiarsDiceGame(room.game);
   if (room.conns.size === 0) delete rooms[conn.gameId];
 }
@@ -67,6 +72,8 @@ export async function leave(conn) {
 
 const rooms = {};     // gameId -> { game, conns: Set of conn }
 const loading = {};   // gameId -> Promise of a room, while it's being loaded
+const TURN_TIMEOUT_MS = 20_000;   // 20 seconds; the _ is just for readability
+
 
 // usernames with at least one open socket in this room (two tabs count once)
 function onlineUsernames(room) {
@@ -76,9 +83,14 @@ function onlineUsernames(room) {
 // send every socket in the room its own view of the game
 function broadcast(room) {
   const online = onlineUsernames(room);
+  updateTurnTimer(room, online);
+  const turnSecondsLeft = room.turnDeadline
+    ? Math.ceil((room.turnDeadline - Date.now()) / 1000)
+    : null;
+
   for (const conn of room.conns) {
     const game = liarsDiceForViewer(room.game, conn.userId);
-    send(conn, { type: 'game', game, online });
+    send(conn, { type: 'game', game, online, turnSecondsLeft });
   }
 }
 
@@ -99,6 +111,7 @@ async function getRoom(gameId) {
   }
   return await loading[gameId];
 }
+
 
 // put an authenticated socket into its game's room
 async function join(conn, gameId) {
@@ -160,4 +173,32 @@ async function onChallenge(conn, room) {
   room.game = result.game;
   broadcast(room);
   await saveLiarsDiceGame(room.game);   // new round, new dice: keep them safe
+}
+
+
+// start or stop the countdown for an offline player's turn
+function updateTurnTimer(room, online) {
+  const game = room.game;
+  const waitingOnOffline = game.status === 'active' && !online.includes(game.turn);
+
+  if (!waitingOnOffline) {
+    clearTimeout(room.timer);
+    room.timer = null;
+    room.turnDeadline = null;
+    return;
+  }
+  if (room.timer) return;   // already counting down for this turn
+
+  room.turnDeadline = Date.now() + TURN_TIMEOUT_MS;
+  room.timer = setTimeout(() => onTurnTimeout(room), TURN_TIMEOUT_MS);
+}
+
+// 20 seconds passed: skip the turn if that player is still gone
+function onTurnTimeout(room) {
+  room.timer = null;
+  const online = onlineUsernames(room);
+  if (room.game.status === 'active' && !online.includes(room.game.turn)) {
+    room.game = skipTurn(room.game);
+  }
+  broadcast(room);   // starts a new countdown if the next player is offline too
 }

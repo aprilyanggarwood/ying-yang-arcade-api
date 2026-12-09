@@ -97,3 +97,10 @@ export function applyChallenge(game, username, random = Math.random) {
   next.turn = loserStillIn ? loserName : nextPlayer(next, loserName);
   return { game: next };
 }
+
+
+// the current player loses their turn; the standing bid stays
+export function skipTurn(game) {
+  if (game.status !== 'active') return game;
+  return { ...game, turn: nextPlayer(game, game.turn) };
+}
