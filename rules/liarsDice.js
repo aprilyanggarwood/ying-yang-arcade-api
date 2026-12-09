@@ -1,5 +1,5 @@
 // pure Liar's Dice game flow: takes a game, returns a new game
-import { rollDice, isHigherBid } from '@april-cs-npm/arcade-core';
+import { rollDice, isHigherBid, resolveChallenge } from '@april-cs-npm/arcade-core';
 
 export const MIN_PLAYERS = 3;
 export const MAX_PLAYERS = 6;
@@ -49,4 +49,51 @@ export function applyBid(game, username, bid) {
       turn: nextPlayer(game, username),
     },
   };
+}
+
+
+// `username` challenges the current bid; returns { game } or { error }
+export function applyChallenge(game, username, random = Math.random) {
+  if (game.status !== 'active') return { error: 'NOT_ACTIVE' };
+  if (game.turn !== username) return { error: 'NOT_YOUR_TURN' };
+  if (!game.currentBid) return { error: 'NO_BID' };
+
+  const bid = game.currentBid;
+  const { actual, loser } = resolveChallenge(bid, game.players.map((p) => p.dice));
+  const loserName = loser === 'bidder' ? bid.username : username;
+
+  // the reveal: everyone's hand from the round just played
+  const lastResult = {
+    round: game.round,
+    bid,
+    challenger: username,
+    actual,
+    loser: loserName,
+    hands: game.players.map((p) => ({ username: p.username, dice: p.dice })),
+  };
+
+  // the loser drops one die, then everyone still in rolls a new hand
+  const players = game.players.map((p) => {
+    const count = p.username === loserName ? Math.max(0, p.dice.length - 1) : p.dice.length;
+    return { ...p, dice: rollDice(count, random) };
+  });
+
+  // one player left with dice: game over
+  const alive = players.filter((p) => p.dice.length > 0);
+  if (alive.length === 1) {
+    return {
+      game: {
+        ...game, players, lastResult,
+        status: 'complete',
+        winner: alive[0].username,
+        turn: null, currentBid: null, bidHistory: [],
+      },
+    };
+  }
+
+  // otherwise, a new round; the loser opens, unless they're out
+  const next = { ...game, players, lastResult, round: game.round + 1, currentBid: null, bidHistory: [] };
+  const loserStillIn = players.find((p) => p.username === loserName).dice.length > 0;
+  next.turn = loserStillIn ? loserName : nextPlayer(next, loserName);
+  return { game: next };
 }
