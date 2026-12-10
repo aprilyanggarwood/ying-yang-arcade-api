@@ -264,7 +264,11 @@ app.get('/api/liars-dice/:id', async (c) => {
   if (!game) throw new HTTPException(404, { message: 'game not found' });
 
   const seated = game.players.some((p) => String(p.userId) === String(user._id));
-  if (!seated) throw new HTTPException(403, { message: 'you are not in this game' });
+
+  // not seated: you may see a waiting room (no dice dealt yet), but a started game is closed
+  if (!seated && game.status !== 'waiting') {
+    throw new HTTPException(409, { message: 'game already started' });
+  }
 
   return c.json(liarsDiceForViewer(game, user._id));
 });
