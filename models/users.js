@@ -27,3 +27,21 @@ export async function findUserById(id) {
   if (!user) return null;
   return { _id: user._id, username: user.username };   // no passwordHash
 }
+
+// find the user for a GitHub account, creating one on first login
+export async function findOrCreateGithubUser(githubId, githubLogin) {
+  const existing = await users.findOne({ githubId });
+  if (existing) return { _id: existing._id, username: existing.username };
+
+  // GitHub names can clash with password accounts, so find a free username
+  let username = githubLogin;
+  let n = 1;
+  while (await users.findOne({ username })) {
+    username = `${githubLogin}-gh${n}`;
+    n++;
+  }
+
+  // no passwordHash: this account can only log in through GitHub
+  const result = await users.insertOne({ username, githubId, createdAt: new Date() });
+  return { _id: result.insertedId, username };
+}

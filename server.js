@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws';
 import { HTTPException } from 'hono/http-exception';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
 import { db } from './db.js';
-import { createUser, findUserByUsername, findUserById } from './models/users.js';
+import { createUser, findUserByUsername, findUserById, findOrCreateGithubUser } from './models/users.js';
 import { verifyPassword } from './auth.js';
 import { createSession, findSession, deleteSession } from './models/sessions.js';
 import { createGame, listGames, findGame, joinGame, applyShot, gameForViewer } from './models/games.js';
@@ -63,8 +63,8 @@ app.post('/api/auth/login', async (c) => {
   }
   const user = await findUserByUsername(body.username);
 
-  // fail the same way whether the user is missing OR the password is wrong
-  const ok = user && await verifyPassword(body.password, user.passwordHash);
+  // verifyPassword returns true only if the user exists and the password matches
+  const ok = user && user.passwordHash && await verifyPassword(body.password, user.passwordHash);
   if (!ok) {
     throw new HTTPException(401, { message: 'invalid username or password' });
   }
@@ -92,6 +92,46 @@ app.get('/api/auth/me', async (c) => {
   }
   return c.json(user);
 });
+
+
+// POST /api/auth/github: SvelteKit sends GitHub's one-time code; we trade it for a user and a session
+app.post('/api/auth/github', async (c) => {
+  const body = await c.req.json();
+  if (typeof body.code !== 'string' || !body.code) {
+    throw new HTTPException(400, { message: 'code is required' });
+  }
+
+  // 1. code -> access token, server to server: the secret never reaches a browser
+  const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      client_id: process.env.GITHUB_CLIENT_ID,
+      client_secret: process.env.GITHUB_CLIENT_SECRET,
+      code: body.code,
+    }),
+  });
+  const token = await tokenRes.json();
+  // GitHub answers 200 even for a bad code, with an `error` field instead of a token
+  if (!token.access_token) {
+    console.error('GitHub token exchange failed:', token.error, token.error_description);
+    throw new HTTPException(401, { message: 'GitHub login failed' });
+  }
+
+  // 2. token -> who is this?
+  const ghRes = await fetch('https://api.github.com/user', {
+    headers: { Authorization: `Bearer ${token.access_token}`, 'User-Agent': 'ying-yang-arcade' },
+  });
+  if (!ghRes.ok) throw new HTTPException(401, { message: 'GitHub login failed' });
+  const gh = await ghRes.json();
+
+  // 3. our own user and session, exactly like password login
+  const user = await findOrCreateGithubUser(gh.id, gh.login);   // creates a user if first login
+  const sessionId = await createSession(user._id);
+  setSessionCookie(c, sessionId);
+  return c.json(user);
+});
+
 
 
 // CREATE a game — the logged-in user becomes player 1
