@@ -5,7 +5,7 @@ import { serve, upgradeWebSocket } from '@hono/node-server';
 import { WebSocketServer } from 'ws';
 import { HTTPException } from 'hono/http-exception';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
-import { db } from './db.js';
+import { db } from './db.js'; // connect to MongoDB at startup
 import { createUser, findUserByUsername, findUserById, findOrCreateGithubUser } from './models/users.js';
 import { verifyPassword } from './auth.js';
 import { createSession, findSession, deleteSession } from './models/sessions.js';
